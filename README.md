@@ -1,38 +1,51 @@
 # MürMorar
 
-Sistema de gestão de aluguéis (console) em Java 17, persistência em JSON.
+Sistema de gestão de aluguéis em Python (console), com banco de dados em JSON.
+Só usa a biblioteca padrão (Python 3.10+), então não há nada para instalar.
 
 ## Executar
 
 ```bash
-mvn package
-java -jar target/murmorar-1.0.0.jar                 # banco em data/murmorar.json
-java -jar target/murmorar-1.0.0.jar /caminho/db.json
+python -m murmorar                  # banco em data/murmorar.json
+python -m murmorar caminho/db.json
+python -m unittest                  # testes
 ```
 
 ## Estrutura
 
-| Pacote | Responsabilidade |
+| Arquivo | Responsabilidade |
 |---|---|
-| `model` | Entidades e enums do diagrama de classes; regras puras (vigência, multa, fatura, recebimento) |
-| `persistence` | `JsonStore`: arquivo único, lock de processo, gravação atômica (tmp + rename), rollback em exceção |
-| `service` | Casos de uso: `CadastroPessoas`, `ImovelService`, `ContratoService`, `ServicoFaturamento` |
-| `ui` | Menu de console |
+| `murmorar/modelo.py` | Classes e enums do diagrama de classes, com as regras de vigência, multa, reajuste, fatura e recebimento |
+| `murmorar/validacao.py` | CPF (dígitos verificadores), RG, e-mail, UF, maioridade |
+| `murmorar/banco.py` | Banco JSON: arquivo único, lock, gravação atômica, rollback em caso de erro |
+| `murmorar/servicos.py` | Casos de uso do diagrama de casos de uso |
+| `murmorar/console.py` | Menus |
 
-## Decisões e desvios em relação ao diagrama
+## Casos de uso → código
 
-- Associações persistidas por id (`proprietarioId`, `imovelId`, `inquilinoId`, `contratoId`), não por objeto: evita ciclos e cópias duplicadas no JSON.
-- `Imovel.estaAlugado/getContratoAtivo`, `Inquilino.getContratos/possuiContratoAtivo` e `Contrato.possuiFatura` ficaram nos serviços, porque dependem de outras coleções.
-- CPF/RG únicos **por papel** (entre proprietários e entre inquilinos). O diagrama só restringe proprietários, o que deixaria inquilinos duplicados.
-- Multa rescisória proporcional ao período restante (Lei 8.245/91, art. 4º):
-  - `VALOR_FIXO`: valorMulta × dias restantes / dias totais.
-  - `PERCENTUAL`: valorMulta% do valor total do contrato × dias restantes / dias totais.
-- Vencimento da fatura: dia de início do contrato, limitado ao último dia do mês.
-- Desocupação remove faturas em aberto de competências posteriores; se houver fatura paga posterior, é bloqueada.
-- Recebimento parcial é rejeitado (o modelo só tem `Recebimento [0..1]`).
+| Caso de uso | Onde |
+|---|---|
+| Manter Proprietário / Inquilino (+ Validar CPF/RG Únicos) | `CadastroPessoas` |
+| Manter Imóvel / Consultar Imóveis Disponíveis/Alugados | `ServicoImoveis` |
+| Registrar Contrato (+ Verificar Disponibilidade) | `ServicoContratos.registrar` |
+| Registrar Desocupação (+ Calcular Multa Rescisória) | `ServicoContratos.registrar_desocupacao` |
+| Gerar Faturas (+ Selecionar Competência e Escopo, Verificar Fatura Existente) | `ServicoFaturamento.gerar_faturas` / `gerar_fatura` |
+| Registrar Recebimento | `ServicoFaturamento.registrar_recebimento` |
+| Consultar Contratos e Faturas | menus Contratos → Detalhar e Faturas → Listar |
 
-## Lacunas do modelo (não implementadas)
+## Correções em relação aos diagramas
 
-- `indiceReajuste` é armazenado mas não aplicado: falta tabela de índices e data-base do reajuste.
-- A multa é calculada e exibida, mas não é cobrada em nenhuma fatura (não há entidade para isso).
-- Sem cobrança pró-rata no primeiro/último mês.
+1. **CPF/RG únicos também entre inquilinos** (o diagrama só restringia proprietários). A unicidade vale por papel: a mesma pessoa pode ser proprietária e inquilina.
+2. **Associações salvas por id** (`proprietario_id`, `imovel_id`...), não como objetos aninhados, para evitar dados duplicados no JSON. `esta_alugado`, `get_contratos` e `possui_fatura` ficam nos serviços.
+3. **Reajuste anual aplicado**: novo menu *Índices de reajuste* (% acumulado em 12 meses). A cada aniversário do contrato aplica o índice do mês anterior. Se o índice não estiver cadastrado, a fatura fica como pendente.
+4. **Multa rescisória cobrada**: proporcional ao período restante (Lei 8.245/91, art. 4º) e lançada na fatura do mês da saída (`valor_aluguel + valor_multa = valor_total`).
+   - `VALOR_FIXO`: valor × dias restantes / dias totais.
+   - `PERCENTUAL`: % do valor total do contrato × dias restantes / dias totais.
+5. **Pró-rata**: no primeiro e no último mês cobra só os dias ocupados.
+6. **Vencimento**: novo campo `dia_vencimento` (1–28). Vence no mês seguinte à competência (aluguel pago vencido, Lei 8.245/91, art. 42).
+7. **Desocupação consistente**: remove faturas em aberto posteriores, recalcula a fatura do mês da saída e é bloqueada se houver fatura paga posterior.
+8. Proprietário não pode alugar o próprio imóvel; pessoas devem ser maiores de 18 anos.
+
+## Limitação mantida
+
+O diagrama prevê no máximo um recebimento por fatura (`Recebimento [0..1]`), então pagamento parcial é recusado.
